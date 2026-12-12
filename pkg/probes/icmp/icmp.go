@@ -4,7 +4,6 @@ package icmp
 
 import (
 	"context"
-	"log"
 	"time"
 
 	probing "github.com/prometheus-community/pro-bing"
@@ -39,8 +38,17 @@ func (p *Probe) Name() string {
 
 // Probe executes an ICMP Echo request to the target.
 func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	result := probes.NewProbeResult()
 	result.Protocol = "icmp"
+
+	if ctx.Err() != nil {
+		result.Error = "context cancelled"
+		return result, nil
+	}
 
 	// Create pinger
 	pinger, err := probing.NewPinger(target)
@@ -64,18 +72,29 @@ func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, e
 	}
 
 	// Try privileged mode, fall back to unprivileged if it fails
-	err = pinger.Run()
-	if err != nil {
+	err = pinger.RunWithContext(ctx)
+	if err != nil && ctx.Err() == nil {
 		// Try unprivileged mode
 		pinger.SetPrivileged(false)
-		err = pinger.Run()
-		if err != nil {
+		err = pinger.RunWithContext(ctx)
+		if err != nil && ctx.Err() == nil {
 			// Final attempt with retries
-			for i := 0; i < p.retries && err != nil; i++ {
-				time.Sleep(100 * time.Millisecond)
-				err = pinger.Run()
+			for i := 0; i < p.retries && err != nil && ctx.Err() == nil; i++ {
+				timer := time.NewTimer(100 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					err = ctx.Err()
+				case <-timer.C:
+					err = pinger.RunWithContext(ctx)
+				}
 			}
 		}
+	}
+
+	if ctx.Err() != nil {
+		result.Error = "context cancelled"
+		return result, nil
 	}
 
 	stats := pinger.Statistics()
@@ -89,9 +108,6 @@ func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, e
 		}
 		result.Details["packets_sent"] = "1"
 		result.Details["packets_recv"] = "1"
-		// #region agent log
-		log.Printf("[ICMP DEBUG] %s: RECEIVED response, TTL=%d, latency=%v (host ALIVE)", target, ttl, result.Latency)
-		// #endregion
 	} else {
 		result.Success = false
 		if err != nil {
@@ -99,9 +115,6 @@ func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, e
 		} else {
 			result.Error = "no response"
 		}
-		// #region agent log
-		log.Printf("[ICMP DEBUG] %s: NO response, err=%v (host DOWN)", target, err)
-		// #endregion
 	}
 
 	return result, nil

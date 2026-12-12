@@ -5,37 +5,14 @@ package ssh
 import (
 	"bufio"
 	"context"
-	"encoding/json"
-	"fmt"
 	"net"
-	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SiriusScan/pingpp/pkg/probes"
 )
-
-// #region agent log
-func debugLog(location, message string, data map[string]interface{}, hypothesisID string) {
-	logPath := "/Users/oz/Projects/Sirius-Project/Sirius/.cursor/debug.log"
-	entry := map[string]interface{}{
-		"timestamp":    time.Now().UnixMilli(),
-		"location":     location,
-		"message":      message,
-		"data":         data,
-		"sessionId":    "debug-session",
-		"hypothesisId": hypothesisID,
-	}
-	jsonData, _ := json.Marshal(entry)
-	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err == nil {
-		f.WriteString(string(jsonData) + "\n")
-		f.Close()
-	}
-}
-
-// #endregion
 
 // SSHPort is the standard SSH port.
 const SSHPort = 22
@@ -126,7 +103,7 @@ func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, e
 	result.Protocol = "ssh"
 	result.Port = p.port
 
-	addr := fmt.Sprintf("%s:%d", target, p.port)
+	addr := net.JoinHostPort(target, strconv.Itoa(p.port))
 
 	// Create dialer with timeout
 	dialer := net.Dialer{Timeout: p.timeout}
@@ -189,9 +166,6 @@ func ParseSSHBanner(banner string) OSInfo {
 	if windowsSSHPattern.MatchString(banner) {
 		info.Family = "windows"
 		matches := windowsSSHPattern.FindStringSubmatch(banner)
-		// #region agent log
-		debugLog("ssh.go:ParseSSHBanner", "Windows SSH pattern matched", map[string]interface{}{"banner": banner, "matches": matches, "matchLen": len(matches)}, "C")
-		// #endregion
 		if len(matches) > 1 && matches[1] != "" {
 			info.Version = "Windows (OpenSSH " + matches[1] + ")"
 			info.Hint = "OpenSSH for Windows " + matches[1]

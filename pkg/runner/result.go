@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/SiriusScan/pingpp/fingerprint"
@@ -170,7 +171,7 @@ func (r *Result) String() string {
 	if r.IsAlive {
 		result += " OS:" + r.OSFamily
 		if r.TTL > 0 {
-			result += " TTL:" + string(rune(r.TTL+'0'))
+			result += " TTL:" + strconv.Itoa(r.TTL)
 		}
 	}
 

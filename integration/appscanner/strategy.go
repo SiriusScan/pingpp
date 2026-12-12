@@ -5,6 +5,8 @@ package appscanner
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"time"
 
 	"github.com/SiriusScan/pingpp/fingerprint"
@@ -53,8 +55,22 @@ func NewStrategyWithOptions(probeTypes []string, timeout time.Duration, disableI
 // Fingerprint performs host fingerprinting on the target.
 // This method signature matches the app-scanner FingerprintStrategy interface.
 func (p *PingPlusPlusStrategy) Fingerprint(target string) (FingerprintResult, error) {
+	return p.FingerprintWithContext(context.Background(), target)
+}
+
+// FingerprintWithContext performs host fingerprinting on the target while
+// honoring cancellation and deadlines from the caller's context.
+func (p *PingPlusPlusStrategy) FingerprintWithContext(ctx context.Context, target string) (FingerprintResult, error) {
 	result := FingerprintResult{
 		Details: make(map[string]string),
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 
 	// Create runner options
@@ -78,28 +94,51 @@ func (p *PingPlusPlusStrategy) Fingerprint(target string) (FingerprintResult, er
 	}
 	defer r.Close()
 
-	// Execute the scan with longer timeout for concurrent scenarios
-	ctx, cancel := context.WithTimeout(context.Background(), p.Timeout*5)
+	// Execute the scan with longer timeout for concurrent scenarios,
+	// derived from caller ctx so cancellation takes effect immediately.
+	runCtx, cancel := context.WithTimeout(ctx, p.Timeout*5)
 	defer cancel()
 
-	if err := r.RunEnumeration(ctx); err != nil {
+	if err := r.RunEnumeration(runCtx); err != nil {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return result, err
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 
 	// Convert result
 	if scanResult != nil {
-		result.IsAlive = scanResult.IsAlive
-		result.OSFamily = scanResult.OSFamily
-		result.TTL = scanResult.TTL
-		result.Details = scanResult.Details
-
-		// Add fingerprint confidence
-		osResult := fingerprint.AggregateOSFromProbes(scanResult.Probes)
-		result.Details["confidence"] = confidenceToString(osResult.Confidence)
-		result.Details["hops"] = string(rune('0' + osResult.Hops))
+		result = toFingerprintResult(scanResult)
 	}
 
 	return result, nil
+}
+
+// toFingerprintResult converts a runner.Result into an appscanner FingerprintResult.
+func toFingerprintResult(scanResult *runner.Result) FingerprintResult {
+	result := FingerprintResult{
+		IsAlive:  scanResult.IsAlive,
+		OSFamily: scanResult.OSFamily,
+		TTL:      scanResult.TTL,
+		Details:  make(map[string]string),
+	}
+
+	for k, v := range scanResult.Details {
+		result.Details[k] = v
+	}
+
+	// Add fingerprint confidence and estimated hops
+	osResult := fingerprint.AggregateOSFromProbes(scanResult.Probes)
+	result.Details["confidence"] = confidenceToString(osResult.Confidence)
+	result.Details["hops"] = strconv.Itoa(osResult.Hops)
+
+	return result
 }
 
 // confidenceToString converts confidence level to string.

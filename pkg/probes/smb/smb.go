@@ -45,6 +45,11 @@ func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, e
 	result.Protocol = "smb"
 	result.Port = SMBPort
 
+	if ctx != nil && ctx.Err() != nil {
+		result.Error = "context cancelled"
+		return result, nil
+	}
+
 	// Use null/anonymous session - no credentials needed for fingerprinting
 	// The NTLMSSP challenge is sent before authentication completes
 	options := gosmb.Options{

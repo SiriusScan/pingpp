@@ -3,15 +3,12 @@ package runner
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/SiriusScan/pingpp/fingerprint"
 	"github.com/SiriusScan/pingpp/pkg/probes"
@@ -22,27 +19,6 @@ import (
 	"github.com/SiriusScan/pingpp/pkg/probes/ssh"
 	"github.com/SiriusScan/pingpp/pkg/probes/tcp"
 )
-
-// #region agent log
-func debugLog(location, message string, data map[string]interface{}, hypothesisID string) {
-	logPath := "/Users/oz/Projects/Sirius-Project/Sirius/.cursor/debug.log"
-	entry := map[string]interface{}{
-		"timestamp":    time.Now().UnixMilli(),
-		"location":     location,
-		"message":      message,
-		"data":         data,
-		"sessionId":    "debug-session",
-		"hypothesisId": hypothesisID,
-	}
-	jsonData, _ := json.Marshal(entry)
-	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err == nil {
-		f.WriteString(string(jsonData) + "\n")
-		f.Close()
-	}
-}
-
-// #endregion
 
 // Runner is the main execution engine for ping++.
 // It manages probe execution, concurrency, and result aggregation.
@@ -91,9 +67,6 @@ func NewRunner(options *Options) (*Runner, error) {
 
 // initProbes initializes the enabled probe types.
 func (r *Runner) initProbes() error {
-	// #region agent log
-	debugLog("runner.go:initProbes", "Initializing probes", map[string]interface{}{"probeTypes": r.options.ProbeTypes, "tcpPorts": r.options.TCPPorts}, "A")
-	// #endregion
 	for _, probeType := range r.options.ProbeTypes {
 		switch strings.ToLower(probeType) {
 		case "icmp":
@@ -127,7 +100,14 @@ func (r *Runner) initProbes() error {
 func (r *Runner) RunEnumeration(ctx context.Context) error {
 	// Merge contexts
 	if ctx != nil {
+		if r.cancel != nil {
+			r.cancel()
+		}
 		r.ctx, r.cancel = context.WithCancel(ctx)
+	}
+
+	if err := r.ctx.Err(); err != nil {
+		return err
 	}
 
 	// Load targets
@@ -166,6 +146,10 @@ func (r *Runner) RunEnumeration(ctx context.Context) error {
 
 	// Wait for completion
 	r.wg.Wait()
+
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -207,6 +191,9 @@ func (r *Runner) scanHost(target string) *Result {
 
 	// Run all enabled probes
 	for _, probe := range r.probes {
+		if r.ctx.Err() != nil {
+			break
+		}
 		probeResult, err := probe.Probe(r.ctx, target)
 		if err != nil {
 			probeResult = probes.NewFailureResult(err.Error())
@@ -220,9 +207,6 @@ func (r *Runner) scanHost(target string) *Result {
 	// 2. Gateway RST responses for non-existent hosts
 	// A truly alive host should have at least one TCP port that accepts connections.
 	if result.IsAlive && r.hasTCPProbe() && len(result.OpenPorts) == 0 {
-		// #region agent log
-		log.Printf("[RUNNER DEBUG] %s: Overriding IsAlive to false - ICMP responded but TCP found no open ports", target)
-		// #endregion
 		result.IsAlive = false
 		result.Details["override_reason"] = "icmp_only_no_tcp_ports"
 	}
@@ -234,9 +218,6 @@ func (r *Runner) scanHost(target string) *Result {
 
 	// Use the new fingerprint aggregator for OS detection
 	if result.IsAlive {
-		// #region agent log
-		debugLog("runner.go:scanHost", "Aggregating fingerprint evidence", map[string]interface{}{"target": target, "probeCount": len(result.Probes), "openPorts": result.OpenPorts}, "B")
-		// #endregion
 		fpResult := fingerprint.AggregateFromProbes(result.Probes, result.OpenPorts)
 
 		result.OSFamily = fpResult.OSFamily

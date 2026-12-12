@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,7 +148,7 @@ func (p *Probe) Probe(ctx context.Context, target string) (probes.ProbeResult, e
 
 // tryHTTPPort attempts to connect to a specific port and grab headers
 func (p *Probe) tryHTTPPort(ctx context.Context, target string, port int) (server, powered string, err error) {
-	addr := fmt.Sprintf("%s:%d", target, port)
+	addr := net.JoinHostPort(target, strconv.Itoa(port))
 
 	var conn net.Conn
 	dialer := net.Dialer{Timeout: p.timeout}
@@ -158,7 +159,11 @@ func (p *Probe) tryHTTPPort(ctx context.Context, target string, port int) (serve
 			InsecureSkipVerify: true,
 			MinVersion:         tls.VersionTLS10,
 		}
-		conn, err = tls.DialWithDialer(&dialer, "tcp", addr, tlsConfig)
+		tlsDialer := tls.Dialer{
+			NetDialer: &dialer,
+			Config:    tlsConfig,
+		}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
@@ -166,13 +171,17 @@ func (p *Probe) tryHTTPPort(ctx context.Context, target string, port int) (serve
 	if err != nil {
 		return "", "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// Set read/write deadline
-	conn.SetDeadline(time.Now().Add(p.timeout))
+	_ = conn.SetDeadline(time.Now().Add(p.timeout))
 
 	// Send minimal HTTP HEAD request
-	request := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", target)
+	hostHeader := target
+	if ip := net.ParseIP(target); ip != nil && ip.To4() == nil {
+		hostHeader = "[" + target + "]"
+	}
+	request := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", hostHeader)
 	_, err = conn.Write([]byte(request))
 	if err != nil {
 		return "", "", err
